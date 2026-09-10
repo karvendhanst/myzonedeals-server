@@ -1,6 +1,6 @@
 const verifyEmailTemplate = (otp) => {
   return `
-  <div style="font-family: Arial, sans-serif; background-color: #f4f6f8; padding: 20px;">
+  <div style="background-color: #f4f6f8; padding: 20px;">
     <div style="max-width: 500px; margin: auto; background: #ffffff; padding: 30px; border-radius: 8px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); text-align: center;">
       
       <h2 style="color: #ff7a00; margin-bottom: 10px;">My Zone Deals</h2>

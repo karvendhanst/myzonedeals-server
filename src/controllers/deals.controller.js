@@ -155,9 +155,74 @@ export const updateDeal = asyncHandler(async (req, res) => {
   const deal = await Deal.findOne({ _id: req.params.id, isDeleted: false });
   if (!deal) return sendError(res, 'Deal not found', 404);
 
+  const shop = await Shop.findOne({ _id: deal.shopId, dealerId: req.user._id });
+  if (!shop) {
+    return sendError(res, 'Shop not found or you do not own this shop', 403);
+  }
+
+  if (updates.price !== undefined) updates.price = Number(updates.price);
+  if (updates.dealPrice !== undefined) updates.dealPrice = Number(updates.dealPrice);
+  if (updates.validFrom) updates.validFrom = new Date(updates.validFrom);
+  if (updates.validTill) updates.validTill = new Date(updates.validTill);
+
   Object.keys(updates).forEach((key) => {
     deal[key] = updates[key];
   });
+
+  let currentImages = deal.images || [];
+
+  if (req.body.existingImages !== undefined) {
+    try {
+      const keptImages = typeof req.body.existingImages === 'string'
+        ? JSON.parse(req.body.existingImages)
+        : req.body.existingImages;
+      
+      if (Array.isArray(keptImages)) {
+        const keptPublicIds = new Set(keptImages.map((img) => img.publicId).filter(Boolean));
+        const removedImages = currentImages.filter((img) => img.publicId && !keptPublicIds.has(img.publicId));
+        if (removedImages.length > 0) {
+          await Promise.allSettled(
+            removedImages.map((img) => deleteFromCloudinary(img.publicId))
+          );
+        }
+        currentImages = keptImages;
+      }
+    } catch (err) {
+      console.error('Error parsing existingImages in updateDeal:', err);
+    }
+  }
+
+  if (req.files && req.files.length > 0) {
+    if (currentImages.length + req.files.length > 10) {
+      return sendError(res, 'You can upload a maximum of 10 images per deal');
+    }
+
+    const uploads = await Promise.all(
+      req.files.map((file) =>
+        uploadToCloudinary(file.buffer, {
+          folder: `deals/${deal.shopId}`,
+          resource_type: 'image',
+        })
+      )
+    );
+
+    const newImages = uploads.map((result) => ({
+      url: result.secure_url,
+      publicId: result.public_id,
+      isCover: false,
+    }));
+
+    currentImages = [...currentImages, ...newImages];
+  }
+
+  if (currentImages.length > 0) {
+    const hasCover = currentImages.some((img) => img.isCover);
+    if (!hasCover) {
+      currentImages[0].isCover = true;
+    }
+  }
+
+  deal.images = currentImages;
 
   await deal.save();
 

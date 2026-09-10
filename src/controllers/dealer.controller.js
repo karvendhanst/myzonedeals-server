@@ -112,3 +112,28 @@ export const uploadProfilePicture = asyncHandler(async (req, res) => {
     },
   });
 });
+
+/* ══════════════════════════════════════════
+   DELETE /api/dealer/profile/picture
+   Removes user avatar from Cloudinary & DB
+══════════════════════════════════════════ */
+export const deleteProfilePicture = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.user._id);
+  if (!user) {
+    return res.status(404).json({ success: false, message: "User not found" });
+  }
+
+  if (user.profilePicturePublicId) {
+    await deleteFromCloudinary(user.profilePicturePublicId).catch(() => {});
+  }
+
+  user.profilePicture = null;
+  user.profilePicturePublicId = null;
+  await user.save();
+
+  res.status(200).json({
+    success: true,
+    message: "Profile picture removed successfully.",
+    data: user,
+  });
+});

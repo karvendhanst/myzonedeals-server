@@ -1,6 +1,6 @@
 import express from "express";
 import multer from "multer";
-import { getProfile, updateProfile, uploadProfilePicture } from "../controllers/dealer.controller.js";
+import { getProfile, updateProfile, uploadProfilePicture, deleteProfilePicture } from "../controllers/dealer.controller.js";
 import { protect } from "../middleware/auth.middleware.js";
 
 const dealerRouter = express.Router();
@@ -30,5 +30,8 @@ dealerRouter.post(
   profileUpload.single("profilePicture"),
   uploadProfilePicture
 );
+
+// DELETE /api/dealer/profile/picture
+dealerRouter.delete("/profile/picture", protect, deleteProfilePicture);
 
 export default dealerRouter;

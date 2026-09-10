@@ -53,7 +53,7 @@ dealRouter
 dealRouter
   .route('/:id')
   .get(getDealById)
-  .patch(protect, updateDeal)
+  .patch(protect, upload.array('images', 10), handleMulterError, updateDeal)
   .delete(protect, deleteDeal);
 
 
