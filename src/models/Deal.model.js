@@ -114,7 +114,7 @@ const dealSchema = new Schema(
       },
     },
 
-    isActive: {
+    reports:Number, isActive: {
       type: Boolean,
       default: true,
       index: true,

@@ -1,47 +1,37 @@
 import "dotenv/config";
-import express from "express";
-import cors from "cors";
-import { connectDB } from "./src/config/db.js";
-import authRouter from "./src/routes/auth.routes.js";
-import shopRouter from "./src/routes/shop.routes.js";
-import dealRouter from "./src/routes/deal.route.js";
-import dealerRouter from "./src/routes/dealer.routes.js";
-import { startExpiredDealsCron } from "./src/jobs/expiredDealsCron.js";
-
-
-const app = express();
-
-connectDB();
-
-// Start cron job to soft-delete expired deals
-startExpiredDealsCron();
-
-const allowedOrigins = [
-  "http://localhost:3000",
-  "http://localhost:5173",
-  "https://myzonedeals.vercel.app",
-];
-
-app.use(cors({
-  origin: allowedOrigins,
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-}));
-
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-
-app.get("/api/health", (_, res) => {
-  res.json({ msg: "app is running well !!!" });
+import mongoose from "mongoose";
+import cron from "node-cron";
+import { createApp } from "./app.js";
+import { seed } from "./src/models/market.js";
+import User from "./src/models/Dealer.model.js";
+import { sendEmail } from "./src/utils/sendEmail.js";
+await mongoose.connect(process.env.MONGODB_URI);
+const app = createApp();
+await seed();
+cron.schedule("0 * * * *", async () => {
+  for (const days of [7, 3, 1]) {
+    const due = new Date(Date.now() + days * 86400000);
+    for await (const u of User.find({
+      suspended: { $ne: true },
+      paidUntil: null,
+      trialEnd: { $gt: new Date(+due - 86400000), $lte: due },
+      reminders: { $ne: days },
+    })) {
+      try {
+        await sendEmail(
+          u.email,
+          "MyZoneDeals trial reminder",
+          "Your trial ends on " +
+            u.trialEnd.toDateString() +
+            ". Choose a monthly plan in Billing to keep publishing.",
+        );
+        await u.updateOne({ $addToSet: { reminders: days } });
+      } catch {
+        console.warn("Trial reminder unavailable");
+      }
+    }
+  }
 });
-
-app.use("/api/auth", authRouter);
-app.use("/api/shop", shopRouter);
-app.use("/api/deals", dealRouter);
-app.use("/api/dealer", dealerRouter);
-
-const port = process.env.PORT || 5000;
-
-app.listen(port, () => {
-  console.log(`Server Running on Port ${port}`);
-});
+app.listen(process.env.PORT || 5000, () =>
+  console.log("MyZoneDeals API ready"),
+);

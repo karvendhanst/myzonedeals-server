@@ -10,7 +10,25 @@ const dealerSchema = new mongoose.Schema(
 
     password: { type: String },
 
-    role: { type: String, default: "shop_owner" },
+    role: {
+      type: String,
+      enum: ["shop_owner", "individual", "superadmin"],
+      default: "shop_owner",
+    },
+    checkoutUntil: Date,
+    suspended: Boolean,
+    version: { type: Number, default: 0 },
+    attempts: Number,
+    sentAt: Date,
+    trialStart: Date,
+    trialEnd: Date,
+    used: { type: Number, default: 0 },
+    shopCount: Number,
+    paidUntil: Date,
+    subscription: String,
+    plan: Object,
+    cancelled: Boolean,
+    reminders: [Number],
 
     isVerified: { type: Boolean, default: false },
 
@@ -23,7 +41,7 @@ const dealerSchema = new mongoose.Schema(
     profilePicture: { type: String, default: null },
     profilePicturePublicId: { type: String, default: null },
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 
 export default mongoose.model("Dealer", dealerSchema);

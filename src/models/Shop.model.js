@@ -7,13 +7,13 @@ const shopSchema = new mongoose.Schema(
       required: [true, "Shop name is required"],
       trim: true,
     },
-      shopImage: {
-    type: String,
-  },
+    shopImage: {
+      type: String,
+    },
     shopImagePublicId: {
-    type: String,
-    default: null,
-  },
+      type: String,
+      default: null,
+    },
     dealerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Dealer",
@@ -56,7 +56,16 @@ const shopSchema = new mongoose.Schema(
       pincode: {
         type: String,
         required: [true, "Pincode is required"],
-        match: [/^\d{6}$/, "Please enter a valid 6-digit pincode"],
+        trim: true,
+        maxLength: 16,
+        validate: {
+          validator(value) {
+            return this.address.country === "India"
+              ? /^\d{6}$/.test(value)
+              : /^[\p{L}\p{N} -]+$/u.test(value);
+          },
+          message: "Invalid postal code",
+        },
       },
       country: {
         type: String,
@@ -91,6 +100,7 @@ const shopSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    status: { type: String, enum: ["pending", "approved", "rejected"] },
     // isFeatured: {
     //   type: Boolean,
     //   default: false,
@@ -98,7 +108,7 @@ const shopSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 shopSchema.index({ location: "2dsphere" });
