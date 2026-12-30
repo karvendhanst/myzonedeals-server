@@ -14,6 +14,9 @@ import {
   Audit,
   Ticket,
   allowance,
+  freeIds,
+  hasCapacity,
+  monthlyUsage,
   catalog,
 } from "../models/market.js";
 import places from "country-state-city";
@@ -22,7 +25,64 @@ import {
   deleteFromCloudinary,
 } from "../config/cloudinary.js";
 const r = Router();
-const day = 86400000;
+export function listingDates(body) {
+  const parse = (value, time) => {
+    if (
+      typeof value !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/.test(value)
+    )
+      return new Date(NaN);
+    const day = value.slice(0, 10);
+    const calendar = new Date(day);
+    if (
+      !Number.isFinite(+calendar) ||
+      calendar.toISOString().slice(0, 10) !== day
+    )
+      return new Date(NaN);
+    return new Date(value === day ? day + time + "+05:30" : value);
+  };
+  const start = parse(body.start, "T00:00:00");
+  const end = parse(body.end, "T23:59:59.999");
+  if (!(end > start && end > Date.now()))
+    fail(400, "Choose a start and end date in order, ending today or later.");
+  return { start, end };
+}
+
+async function checkCapacity(p, u, limit, session, now) {
+  const start = new Date(Math.max(+now, +p.start));
+  const intervals = await Listing.find({
+    owner: u._id,
+    _id: { $ne: p._id },
+    status: "live",
+    start: { $lt: p.end },
+    end: { $gt: start },
+  })
+    .select("start end")
+    .session(session)
+    .lean();
+  if (u.role === "shop_owner") {
+    const shops = await Shop.find({ dealerId: u._id })
+      .session(session)
+      .distinct("_id");
+    const deals = await Deal.find({
+      shopId: { $in: shops },
+      isDeleted: false,
+      isActive: true,
+      validFrom: { $lt: p.end },
+      validTill: { $gt: start },
+    })
+      .select("validFrom validTill")
+      .session(session)
+      .lean();
+    for (const d of deals)
+      intervals.push({ start: d.validFrom, end: d.validTill });
+  }
+  if (!hasCapacity(intervals, start, p.end, limit))
+    fail(
+      409,
+      "These dates exceed your active post limit. Archive a post or choose other dates.",
+    );
+}
 const images = multer({
   limits: { fileSize: 5 * 1024 * 1024, files: 10 },
   fileFilter: (req, f, cb) =>
@@ -123,13 +183,13 @@ r.post(
     });
     await shop.validate();
     async function checkSlots(u, session) {
-      const { plan, expired } = await allowance(u);
+      const { plan } = await allowance(u, session);
       const count = await Shop.countDocuments({
         dealerId: u._id,
         status: { $ne: "rejected" },
       }).session(session);
-      if (count >= plan.shops || expired)
-        fail(409, "Choose a plan with more shop slots.");
+      if (count >= plan.shops)
+        fail(409, "Your shop registration limit has been reached.");
     }
     if (req.file) {
       await checkSlots(req.user, null);
@@ -186,15 +246,7 @@ r.post(
       fail(400, "Choose an available category.");
     if ((req.files || []).length > plan.images)
       fail(400, "Image limit exceeded.");
-    const start = b.start ? new Date(b.start) : new Date(),
-      end = b.end ? new Date(b.end) : new Date(+start + 30 * day);
-    if (!(
-      end > start &&
-      end > Date.now() &&
-      end - start <= 30 * day &&
-      start - Date.now() <= 30 * day
-    ))
-      fail(400, "Use a valid date range of up to 30 days.");
+    const { start, end } = listingDates(b);
     if (!/^\d{10}$/.test(b.contact))
       fail(400, "Enter a ten digit contact number.");
     const p = new Listing({
@@ -246,9 +298,15 @@ async function publish(id, actor, admin) {
     if (!p) fail(409, "This listing is unavailable or already processed.");
     const u = await User.findById(p.owner).session(session);
     if (!u || u.suspended) fail(403, "Account unavailable.");
-    const { expired, plan, used } = await allowance(u);
-    if (expired || used >= plan.posts || p.images.length > plan.images)
-      fail(409, "Plan expired or posting limit reached. Check Billing.");
+    const now = new Date();
+    const { plan, used, month } = await allowance(u, session, now);
+    if (used >= plan.posts)
+      fail(
+        409,
+        "Monthly post limit reached. Your allowance resets on the first of next month (IST).",
+      );
+    if (p.images.length > plan.images)
+      fail(409, "This post exceeds the image limit of " + plan.images + ".");
     if (p.end <= new Date())
       fail(409, "Update the expiry date before publishing.");
     if (
@@ -267,18 +325,19 @@ async function publish(id, actor, admin) {
       ))
     )
       fail(409, "Category disabled.");
-    if (!admin && !u.trialStart) {
+    await checkCapacity(p, u, plan.posts, session, now);
+    if (!admin && !u.trialStart && !u.postingMonth) {
       p.status = "pending";
     } else {
-      if (!u.trialStart) {
-        u.trialStart = new Date();
-        if (!u.paidUntil) {
-          u.plan = plan;
-          u.trialEnd = new Date(Date.now() + plan.days * day);
-        }
-      }
-      u.used = used + 1;
-      await u.save({ session });
+      // A shared owner write serializes concurrent approvals and schedule edits.
+      await User.updateOne(
+        { _id: u._id },
+        {
+          $set: { postingMonth: month, monthlyPosts: used + 1 },
+          $inc: { publicationVersion: 1 },
+        },
+        { session },
+      );
       p.status = "live";
     }
     p.reason = undefined;
@@ -292,30 +351,50 @@ r.post(
   async (req, res) => {
     const { id, action } = req.params;
     if (action === "publish") await publish(id, req.user, false);
-    else {
-      const p = await Listing.findOne({ _id: id, owner: req.user._id });
-      if (!p) fail(404, "Listing unavailable.");
-      if (action === "archive") p.status = "archived";
-      else if (action === "edit") {
-        if (!p.shop) {
-          if (req.body.area !== undefined)
-            p.area = String(req.body.area).trim();
-          if (req.body.lat !== undefined || req.body.lng !== undefined)
-            p.location = point(req.body);
-        }
-        p.title = req.body.title;
-        p.description = req.body.description;
-        p.price = req.body.price || undefined;
-        if (p.status !== "live") {
-          p.status = "draft";
-          if (p.end <= new Date()) {
-            p.start = new Date();
-            p.end = new Date(Date.now() + 30 * day);
+    else
+      await mongoose.connection.transaction(async (session) => {
+        const p = await Listing.findOne({
+          _id: id,
+          owner: req.user._id,
+        }).session(session);
+        if (!p) fail(404, "Listing unavailable.");
+        if (action === "archive") p.status = "archived";
+        else if (action === "edit") {
+          if (!p.shop) {
+            if (req.body.area !== undefined)
+              p.area = String(req.body.area).trim();
+            if (req.body.lat !== undefined || req.body.lng !== undefined)
+              p.location = point(req.body);
           }
-        }
-      } else fail(400, "Invalid action.");
-      await p.save();
-    }
+          p.title = req.body.title;
+          p.description = req.body.description;
+          p.price = req.body.price || undefined;
+          const now = new Date();
+          const published = p.status === "live" && p.end > now;
+          if (req.body.start !== undefined || req.body.end !== undefined) {
+            const { start, end } = listingDates(req.body);
+            if (published && (+p.start !== +start || +p.end !== +end)) {
+              const { plan } = await allowance(req.user, session);
+              await checkCapacity(
+                { _id: p._id, start, end },
+                req.user,
+                plan.posts,
+                session,
+                now,
+              );
+              await User.updateOne(
+                { _id: req.user._id },
+                { $inc: { publicationVersion: 1 } },
+                { session },
+              );
+            }
+            p.start = start;
+            p.end = end;
+          }
+          if (!published) p.status = "draft";
+        } else fail(400, "Invalid action.");
+        await p.save({ session });
+      });
     res.json({ ok: true });
   },
 );
@@ -564,15 +643,15 @@ r.post(
 r.use("/admin", protect, only("superadmin"));
 r.get("/admin", async (req, res) =>
   res.json({
-    users: await User.find()
-      .select(
-        "name email role suspended used trialEnd paidUntil plan cancelled",
-      )
-      .sort("-createdAt"),
+    users: (
+      await User.find()
+        .select("name email role suspended postingMonth monthlyPosts")
+        .sort("-createdAt")
+        .lean()
+    ).map((u) => ({ ...u, used: monthlyUsage(u).used })),
     shops: await Shop.find().sort("-createdAt"),
     posts: await Listing.find().sort("-createdAt"),
     legacy: await Deal.find({ isDeleted: false }),
-    invoices: await Invoice.find().sort("-issued"),
     categories: await Category.find(),
     tickets: await Ticket.find().sort({ closed: 1, createdAt: -1 }),
     logs: await Audit.find().sort("-date").limit(100),
@@ -591,15 +670,37 @@ r.post("/admin/:type/:id", async (req, res) => {
     );
   else if (type === "legacy")
     await Deal.updateOne({ _id: id }, { isActive: false, isDeleted: true });
-  else if (type === "shop")
-    await Shop.updateOne(
-      { _id: id },
-      {
-        isVerified: b.approve === true,
-        status: b.approve ? "approved" : "rejected",
-      },
-    );
-  else if (type === "user")
+  else if (type === "shop") {
+    const approved = b.approve === true;
+    await mongoose.connection.transaction(async (session) => {
+      const shop = await Shop.findById(id).session(session);
+      if (!shop) fail(404, "Shop unavailable.");
+      if (approved && !shop.isVerified) {
+        // A rejected shop may have been replaced before reconsideration.
+        const owner = await User.findById(shop.dealerId).session(session);
+        if (!owner || owner.role !== "shop_owner")
+          fail(409, "Shop owner unavailable.");
+        const { plan } = await allowance(owner, session);
+        const occupied = await Shop.countDocuments({
+          dealerId: owner._id,
+          _id: { $ne: shop._id },
+          status: { $ne: "rejected" },
+        }).session(session);
+        if (occupied >= plan.shops)
+          fail(409, "This owner has reached the shop limit.");
+        await User.updateOne(
+          { _id: owner._id },
+          { $inc: { publicationVersion: 1 } },
+          { session },
+        );
+      }
+      await Shop.updateOne(
+        { _id: id },
+        { isVerified: approved, status: approved ? "approved" : "rejected" },
+        { session },
+      );
+    });
+  } else if (type === "user")
     await mongoose.connection.transaction(async (session) => {
       await User.updateOne(
         { _id: id, role: { $ne: "superadmin" } },
@@ -632,10 +733,14 @@ r.post("/admin/:type/:id", async (req, res) => {
       { upsert: true },
     );
   else if (type === "plan") {
+    if (!freeIds.includes(id)) fail(400, "Unknown posting limits.");
     const plan = await Plan.findById(id);
-    for (const k of ["price", "posts", "shops", "days", "images"]) {
-      if ((k === "price" && !plan.price) || (k === "shops" && !plan.shops))
-        continue;
+    if (+b.images > 10) fail(400, "Choose up to 10 images per post.");
+    for (const k of [
+      "posts",
+      "images",
+      ...(plan.role === "shop_owner" ? ["shops"] : []),
+    ]) {
       if (!Number.isSafeInteger(+b[k]) || +b[k] < 1)
         fail(400, "Use positive whole numbers.");
       plan[k] = +b[k];

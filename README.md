@@ -13,7 +13,7 @@ Keep secrets exclusively in the server environment. Existing SECRET is a fallbac
 - MONGODB_URI, SESSION_SECRET, ORIGIN (comma-separated exact browser origins including scheme and port), PORT (5000 by default)
 - NODE_ENV=production requires HTTPS. Set TRUST_PROXY=1 only when exactly one trusted reverse proxy terminates TLS and sets forwarding headers. Prefer a same-origin /myzonedeals/v1 proxy or same-site subdomains. For genuinely cross-site hosting CROSS_SITE=1 enables SameSite=None with Secure, but browsers may still block third-party cookies. Prefer a same-site deployment.
 - GOOGLE_CLIENT_ID must match VITE_GOOGLE_CLIENT_ID. Configure the web origin in the Google OAuth console.
-- BREVO_API_KEY and BREVO_SENDER enable OTP, reset, trial reminder and receipt delivery. Run one scheduling instance.
+- BREVO_API_KEY and BREVO_SENDER enable OTP, password reset and receipt delivery.
 - CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET enable image uploads.
 - Client production VITE_MZDSERVER_BASE_URL can be the server origin or end in /myzonedeals/v1. The client also normalises existing /api suffixes. Configure VITE_GOOGLE_MAPS_API_KEY for the locally styled JavaScript map, allowed website origins and enabled billing. Default map centre is Chennai.
 
@@ -21,15 +21,17 @@ Keep secrets exclusively in the server environment. Existing SECRET is a fallbac
 
 Use a private deployment shell. Provision a unique ADMIN_EMAIL, a strong ADMIN_PASSWORD (14 or more characters) and a random base32 ADMIN_TOTP_SECRET enrolled in your authenticator. Run `npm run admin` once against the intended database. Remove ADMIN_PASSWORD after setup. Retain ADMIN_TOTP_SECRET in the API secret store and keep a secure offline recovery copy. Public registration cannot create an admin. Use /login with the owner email and password, then enter the authenticator code. The dashboard opens at /admin.
 
-## Razorpay
+## Free launch
 
-Start in test mode. Supply RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET and INVOICE_ISSUER (legal business name and address). Configure the dashboard webhook at https://your-api-host/myzonedeals/v1/razorpay/webhook with the matching webhook secret. Subscribe to subscription.authenticated, subscription.activated, subscription.charged, subscription.pending, subscription.halted, subscription.cancelled, subscription.completed and payment.refunded. Only a verified subscription.charged event with a captured INR payment for the expected amount starts a paid allowance. Customer invoices are available under /account/billing. Refunds are initiated in Razorpay and recorded via webhook. The PDF is a basic billing document. Confirm tax registration, invoice numbering and applicable GST requirements before live use.
+Individuals have 5 publications per month and 3 images per post. Businesses have 15 publications, 5 images and 1 shop. Admin Limits controls these defaults. Monthly and concurrent limits use the same number. The month changes at midnight IST on the first without a scheduled job. Old trial and paid counters are ignored. Usage starts at zero on rollout, and existing live posts and legacy offers count toward concurrent capacity.
 
-Check a complete sandbox purchase, renewal, payment recovery, cancellation and refund before enabling live keys. Plans use monthly cycles with a maximum of 120 charges. Plan changes currently apply to new purchases. Existing subscribers cancel renewal and choose another plan after the paid period. Existing users on trial keep their original trial limits.
+Supply both start and end as YYYY-MM-DD dates in India. The end date is inclusive. There is no maximum duration. Scheduled posts count in the publication month and reserve space for their dates.
+
+Checkout and confirmation are disabled. No Razorpay configuration is needed for a new installation. Disabling checkout does not cancel existing external renewals. If prior subscriptions exist, review them before rollout and retain existing Razorpay credentials and webhook configuration for cancellations, invoices and payment records.
 
 ## Checks
 
-Run `npm test` for an isolated MongoDB replica set, simulated mail and signed payment events. First run downloads MongoDB 8.0.12 unless a local executable is available. The client provides `npm run lint`, `npm run build` and `npm run test:responsive` (headless Microsoft Edge with mocked API responses). These checks do not validate live Google, Brevo, Cloudinary or Razorpay configuration.
+Run `npm test` for posting rules and HTTP tests with simulated database operations. The client provides `npm run lint` and `npm run build`. These checks do not validate live Google, Brevo, Cloudinary or Razorpay configuration.
 
 ## Marketplace requests
 

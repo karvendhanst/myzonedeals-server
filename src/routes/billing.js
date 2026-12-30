@@ -38,6 +38,10 @@ function check(body, sig, key) {
   )
     fail(400, "Invalid signature.");
 }
+// Free launch: retain cancellation and invoice access for existing customers.
+r.use(["/checkout", "/confirm"], (req, res) =>
+  res.status(403).json({ message: "Publishing is free. Checkout is disabled." }),
+);
 r.use(protect);
 r.post("/checkout", async (req, res) => {
   const api = gateway(),

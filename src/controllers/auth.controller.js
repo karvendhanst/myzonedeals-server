@@ -60,6 +60,7 @@ const digest = (e, p, c) =>
 async function issue(u, p) {
   if (!u) return;
   const code = String(randomInt(100000, 1000000));
+  const otp = digest(u.email, p, code);
   const changed = await Dealer.updateOne(
     {
       _id: u._id,
@@ -70,16 +71,30 @@ async function issue(u, p) {
     },
     {
       $set: {
-        otp: digest(u.email, p, code),
+        otp,
         otpExpiry: new Date(Date.now() + 300000),
         attempts: 0,
         sentAt: new Date(),
       },
     },
   );
-  if (!changed.modifiedCount) return;
+  if (!changed.modifiedCount) return false;
   const { subject, html, text } = verificationEmail(code, p, u.name);
-  await sendEmail(u.email, subject, html, text);
+  try {
+    await sendEmail(u.email, subject, html, text);
+  } catch (error) {
+    // A failed delivery must not block a retry or clear a newer code.
+    await Dealer.updateOne(
+      { _id: u._id, otp },
+      { $unset: { otp: 1, otpExpiry: 1, sentAt: 1, attempts: 1 } },
+    );
+    throw error;
+  }
+  return true;
+}
+async function verifyByEmail(u, res) {
+  const sent = await issue(u, "verification");
+  return res.json({ verify: u.email, recentCode: !sent });
 }
 export async function register(req, res) {
   const b = req.body,
@@ -137,7 +152,7 @@ export async function login(req, res) {
     !(await bcrypt.compare(req.body.password, u.password))
   )
     fail(401, "Incorrect email or password.");
-  if (!u.isVerified) return res.json({ verify: u.email });
+  if (!u.isVerified) return verifyByEmail(u, res);
   await start(req, res, u);
 }
 export async function googleLogin(req, res) {
@@ -147,19 +162,76 @@ export async function googleLogin(req, res) {
     .verifyIdToken({ idToken: req.body.credential, audience })
     .catch(() => null);
   const profile = t?.getPayload();
-  if (!profile?.email_verified) fail(401, "Google verification failed.");
+  if (
+    profile?.email_verified !== true ||
+    typeof profile.sub !== "string" ||
+    !profile.sub
+  )
+    fail(401, "Google verification failed. Choose your Google account again.");
   const email = emailOf(profile);
+  // Google controls Gmail and verified Workspace addresses. Third-party
+  // addresses still need a separate check of current mailbox ownership.
+  const googleControlsEmail = email.endsWith("@gmail.com") || !!profile.hd;
   let u = await Dealer.findOne({ email });
+  if (u?.suspended) fail(403, "This account is suspended.");
+  if (u?.role === "superadmin")
+    fail(403, "Use your administrator password and authenticator code.");
+  if (u?.googleId && u.googleId !== profile.sub)
+    fail(
+      403,
+      "This account is linked to a different Google identity. Use your original sign-in method.",
+    );
+  if (!u?.googleId && (await Dealer.exists({ googleId: profile.sub })))
+    fail(403, "This Google identity is already linked to another account.");
+  if (u && !u.googleId && !googleControlsEmail)
+    fail(
+      403,
+      "Please use email and password for this account. Google cannot confirm current ownership of this mailbox.",
+    );
+  if (u && !u.isVerified && !googleControlsEmail) return verifyByEmail(u, res);
+  if (u && (!u.googleId || !u.isVerified)) {
+    // Keep verified credentials. A password set before mailbox verification
+    // may have been chosen by someone other than the Google account owner.
+    u = await Dealer.findOneAndUpdate(
+      {
+        _id: u._id,
+        email,
+        password: u.password ?? null,
+        isVerified: u.isVerified,
+        role: { $in: ["individual", "shop_owner"] },
+        suspended: { $ne: true },
+        googleId: u.googleId || { $in: [null, ""] },
+      },
+      u.isVerified
+        ? { $set: { googleId: profile.sub } }
+        : {
+            $set: {
+              googleId: profile.sub,
+              isVerified: true,
+              authProvider: "google",
+            },
+            $inc: { version: 1 },
+            $unset: {
+              password: 1,
+              otp: 1,
+              otpExpiry: 1,
+              sentAt: 1,
+              attempts: 1,
+            },
+          },
+      { returnDocument: "after" },
+    );
+    if (!u) fail(409, "Account details changed. Sign in again.");
+  }
   if (!u)
     u = await Dealer.create({
       email,
       name: profile.name || email,
       role: roleOf(req.body),
       googleId: profile.sub,
-      isVerified: true,
+      isVerified: googleControlsEmail,
       authProvider: "google",
     });
-  if (!u.isVerified || u.googleId !== profile.sub)
-    fail(403, "Sign in using the original account method.");
+  if (!u.isVerified) return verifyByEmail(u, res);
   await start(req, res, u);
 }

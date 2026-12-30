@@ -20,8 +20,8 @@ const post = new Schema(
       coordinates: [Number],
     },
     status: { type: String, default: "draft", index: true },
-    start: Date,
-    end: Date,
+    start: { type: Date, required: true },
+    end: { type: Date, required: true },
     views: { type: Number, default: 0 },
     contacts: { type: Number, default: 0 },
     reports: { type: Number, default: 0 },
@@ -91,32 +91,27 @@ export const defaults = [
   "Giveaways",
   "Other",
 ];
-const planDefaults = Object.entries({
-  individual: [
-    ["Trial", 0, 3, 3, 0],
-    ["Basic", 19, 5, 5, 0],
-    ["Plus", 39, 15, 8, 0],
-    ["Pro", 79, 40, 10, 0],
-  ],
-  shop_owner: [
-    ["Trial", 0, 5, 5, 1],
-    ["Starter", 49, 15, 5, 1],
-    ["Growth", 99, 40, 8, 3],
-    ["Premium", 199, 100, 10, 5],
-  ],
-}).flatMap(([role, rows]) =>
-  rows.map(([name, price, posts, images, shops]) => ({
-    _id: role + name,
-    name,
-    role,
-    price,
-    posts,
-    images,
-    shops,
-    days: 30,
-  })),
-);
-
+const planDefaults = [
+  {
+    _id: "individualFree",
+    role: "individual",
+    name: "Individual",
+    price: 0,
+    posts: 5,
+    images: 3,
+    shops: 0,
+  },
+  {
+    _id: "shop_ownerFree",
+    role: "shop_owner",
+    name: "Business",
+    price: 0,
+    posts: 15,
+    images: 5,
+    shops: 1,
+  },
+];
+export const freeIds = planDefaults.map((plan) => plan._id);
 export async function seed() {
   await Promise.all([
     Category.bulkWrite(
@@ -141,7 +136,7 @@ export async function seed() {
 }
 export async function catalog() {
   let [plans, categories] = await Promise.all([
-    Plan.find().sort({ price: 1 }),
+    Plan.find({ _id: { $in: freeIds } }),
     Category.find().sort({ name: 1 }),
   ]);
   if (
@@ -150,37 +145,49 @@ export async function catalog() {
   ) {
     await seed();
     [plans, categories] = await Promise.all([
-      Plan.find().sort({ price: 1 }),
+      Plan.find({ _id: { $in: freeIds } }),
       Category.find().sort({ name: 1 }),
     ]);
   }
   return { plans, categories: categories.filter((c) => c.enabled) };
 }
-export async function allowance(u) {
-  // Keep the purchased or activated snapshot. Never replace paid access with a free trial.
-  let plan = u.plan;
-  if (!plan && u.subscription)
-    plan = (await Order.findOne({ _id: u.subscription, user: u._id }).lean())
-      ?.plan;
-  if (!plan && !u.paidUntil && !u.subscription) {
-    const trial = planDefaults.find((p) => p.role === u.role && p.price === 0);
-    if (trial) plan = (await Plan.findById(trial._id).lean()) || trial;
-  }
-  if (!plan)
-    throw Object.assign(new Error("Plan unavailable"), {
-      status: 503,
-      publicMessage:
-        "Unable to load your subscription. Please retry or contact support.",
-    });
-  const end = u.paidUntil || u.trialEnd;
+export function monthlyUsage(u, now = new Date()) {
+  const offset = 330 * 60000;
+  const local = new Date(+now + offset);
+  const month = local.toISOString().slice(0, 7);
+  const reset = new Date(
+    Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 1) - offset,
+  );
+  return {
+    month,
+    reset,
+    used: u.postingMonth === month ? u.monthlyPosts || 0 : 0,
+  };
+}
+
+export async function allowance(u, session = null, now = new Date()) {
+  const defaults = planDefaults.find((p) => p.role === u.role);
+  const plan =
+    (await Plan.findById(defaults._id).session(session).lean()) || defaults;
   return {
     plan,
-    end,
-    expired: !!end && end <= new Date(),
-    used: u.used || 0,
-    cancelled: u.cancelled,
+    ...monthlyUsage(u, now),
     subscription: u.subscription,
+    cancelled: u.cancelled,
   };
+}
+
+// Check the entire proposed interval, including future scheduled listings.
+// An end at a given instant frees a slot before another listing starts.
+export function hasCapacity(intervals, start, end, limit) {
+  const events = [];
+  for (const item of intervals) {
+    if (item.start >= end || item.end <= start) continue;
+    events.push([Math.max(+start, +item.start), 1], [+item.end, -1]);
+  }
+  events.sort(([a, x], [b, y]) => a - b || x - y);
+  let active = 0;
+  return !events.some(([, change]) => (active += change) >= limit);
 }
 
 export const Ticket = model(
