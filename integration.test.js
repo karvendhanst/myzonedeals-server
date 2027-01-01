@@ -338,4 +338,18 @@ test("publishing, archiving, editing and rescheduling enforce separate limits", 
   u.postingMonth = "2000-01";
   await post("publish").expect(200);
   assert.equal(u.monthlyPosts, 1);
+
+  await t.test("shop offers can change or clear the original price", async () => {
+    u.role = "shop_owner";
+    p.shop = "shop";
+    p.original = 60000;
+    const offer = { title: "Scooter", price: "55000" };
+    await post("edit", { ...offer, original: "65000" }).expect(200);
+    assert.equal(p.original, "65000");
+    assert.equal(p.price, "55000");
+    await post("edit", offer).expect(200);
+    assert.equal(p.original, "65000");
+    await post("edit", { ...offer, original: "" }).expect(200);
+    assert.equal(p.original, undefined);
+  });
 });

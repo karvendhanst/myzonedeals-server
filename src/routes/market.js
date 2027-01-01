@@ -369,6 +369,8 @@ r.post(
           p.title = req.body.title;
           p.description = req.body.description;
           p.price = req.body.price || undefined;
+          if (p.shop && req.body.original !== undefined)
+            p.original = req.body.original === "" ? undefined : req.body.original;
           const now = new Date();
           const published = p.status === "live" && p.end > now;
           if (req.body.start !== undefined || req.body.end !== undefined) {
