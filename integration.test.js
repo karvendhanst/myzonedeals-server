@@ -6,6 +6,7 @@ import mongoose from "mongoose";
 import market, { listingDates } from "./src/routes/market.js";
 import billing from "./src/routes/billing.js";
 import User from "./src/models/Dealer.model.js";
+import Shop from "./src/models/Shop.model.js";
 import { OAuth2Client } from "google-auth-library";
 import bcrypt from "bcryptjs";
 import axios from "axios";
@@ -272,6 +273,74 @@ test("free defaults replace existing trial snapshots and counters", async (t) =>
       [posts, images, shops, 0],
     );
   }
+});
+
+test("shop edits are owner-only and sync the public location without changing approval", async (t) => {
+  const owner = new User({ role: "shop_owner" });
+  const shop = new Shop({
+    dealerId: owner._id,
+    name: "Original",
+    isVerified: true,
+    status: "approved",
+    shopImage: "existing.jpg",
+  });
+  t.mock.method(User, "findOne", async () => owner);
+  t.mock.method(Shop, "findOne", async (filter) =>
+    shop._id.equals(filter._id) && owner._id.equals(filter.dealerId)
+      ? shop
+      : null,
+  );
+  t.mock.method(mongoose.connection, "transaction", async (fn) => fn(null));
+  const save = t.mock.method(Shop, "updateOne", async () => ({
+    matchedCount: 1,
+  }));
+  const sync = t.mock.method(Listing, "updateMany", async () => ({}));
+  const app = express()
+    .use((req, res, next) => {
+      req.session = {
+        uid: owner.id,
+        role: owner.role,
+        version: 0,
+        until: Date.now() + 60000,
+      };
+      next();
+    })
+    .use(market)
+    .use((e, req, res, next) => res.status(e.status || 500).send(e.message));
+  const edit = (id, lat = "11") =>
+    request(app)
+      .post("/shops/" + id + "/edit")
+      .field({
+        name: "New shop",
+        category: "Other",
+        street: "Market Road",
+        city: "Namakkal",
+        state: "Tamil Nadu",
+        country: "India",
+        pincode: "637001",
+        lat,
+        lng: "78",
+        status: "rejected",
+        isVerified: "false",
+        dealerId: "other",
+      });
+  await edit(new mongoose.Types.ObjectId()).expect(404);
+  await edit(shop.id, "91").expect(400);
+  assert.equal(save.mock.callCount(), 0);
+  await edit(shop.id).expect(200);
+  const [filter, update] = save.mock.calls[0].arguments;
+  assert.ok(owner._id.equals(filter.dealerId));
+  assert.deepEqual(Object.keys(update.$set).sort(), [
+    "address",
+    "category",
+    "location",
+    "name",
+  ]);
+  assert.equal(update.$set.name, "New shop");
+  const [scope, changes] = sync.mock.calls[0].arguments;
+  assert.deepEqual(scope, { shop: shop._id, owner: owner._id });
+  assert.equal(changes.$set.area, "New shop, Market Road, Namakkal");
+  assert.deepEqual([...changes.$set.location.coordinates], [78, 11]);
 });
 
 test("publishing, archiving, editing and rescheduling enforce separate limits", async (t) => {

@@ -160,18 +160,25 @@ r.get("/shop-locations", protect, only("shop_owner"), (req, res) => {
     [...new Set(cities.map((c) => c.name))].sort((a, b) => a.localeCompare(b)),
   );
 });
+function shopArea(shop) {
+  return [shop.name, shop.address.street, shop.address.city].join(", ");
+}
 r.post(
-  "/shops",
+  ["/shops", "/shops/:id/edit"],
   protect,
   only("shop_owner"),
   images.single("shopImage"),
   async (req, res) => {
     const b = req.body;
-    const shop = new Shop({
+    const editing = !!req.params.id;
+    const shop = editing
+      ? await Shop.findOne({ _id: req.params.id, dealerId: req.user._id })
+      : new Shop({ dealerId: req.user._id, status: "pending" });
+    if (!shop) fail(404, "Shop unavailable.");
+    const previousImage = shop.shopImagePublicId;
+    shop.set({
       name: b.name,
       category: b.category,
-      dealerId: req.user.id,
-      status: "pending",
       address: {
         street: b.street,
         country: b.country || "India",
@@ -182,6 +189,11 @@ r.post(
       location: point(b),
     });
     await shop.validate();
+    if (shopArea(shop).length > 180)
+      fail(
+        400,
+        "Shop name, street and city together must fit in 180 characters including separators.",
+      );
     async function checkSlots(u, session) {
       const { plan } = await allowance(u, session);
       const count = await Shop.countDocuments({
@@ -192,7 +204,7 @@ r.post(
         fail(409, "Your shop registration limit has been reached.");
     }
     if (req.file) {
-      await checkSlots(req.user, null);
+      if (!editing) await checkSlots(req.user, null);
       const image = await uploadToCloudinary(req.file.buffer, {
         resource_type: "image",
         allowed_formats: ["jpg", "jpeg", "png", "webp"],
@@ -203,6 +215,36 @@ r.post(
     }
     try {
       await mongoose.connection.transaction(async (session) => {
+        if (editing) {
+          const result = await Shop.updateOne(
+            {
+              _id: shop._id,
+              dealerId: req.user._id,
+              updatedAt: shop.updatedAt,
+            },
+            {
+              $set: {
+                name: shop.name,
+                category: shop.category,
+                address: shop.address,
+                location: shop.location,
+                ...(req.file && {
+                  shopImage: shop.shopImage,
+                  shopImagePublicId: shop.shopImagePublicId,
+                }),
+              },
+            },
+            { session },
+          );
+          if (!result.matchedCount)
+            fail(409, "Shop changed. Refresh the dashboard and try again.");
+          await Listing.updateMany(
+            { shop: shop._id, owner: req.user._id },
+            { $set: { area: shopArea(shop), location: shop.location } },
+            { session, runValidators: true },
+          );
+          return;
+        }
         const u = await User.findById(req.user.id).session(session);
         await checkSlots(u, session);
         u.shopCount = (u.shopCount || 0) + 1;
@@ -211,12 +253,15 @@ r.post(
       });
     } catch (error) {
       if (
+        req.file &&
         shop.shopImagePublicId &&
         !error.hasErrorLabel?.("UnknownTransactionCommitResult")
       )
         await deleteFromCloudinary(shop.shopImagePublicId).catch(() => {});
       throw error;
     }
+    if (req.file && previousImage && previousImage !== shop.shopImagePublicId)
+      await deleteFromCloudinary(previousImage).catch(() => {});
     res.json({ ok: true });
   },
 );
@@ -255,9 +300,7 @@ r.post(
       category: shop ? "Offers" : b.category,
       title: b.title,
       description: b.description,
-      area: shop
-        ? [shop.name, shop.address.street, shop.address.city].join(", ")
-        : b.area,
+      area: shop ? shopArea(shop) : b.area,
       location: shop?.location || point(b),
       price: b.price || undefined,
       original: b.original || undefined,
